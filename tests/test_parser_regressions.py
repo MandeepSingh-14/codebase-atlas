@@ -133,3 +133,25 @@ def test_analyzed_package_root_can_be_imported_by_name(tmp_path):
     root.mkdir()
     r = parse(root, {'__init__.py':'', 'a.py':'import sample_pkg.b\ndef run(): sample_pkg.b.work()', 'b.py':'def work(): pass'})
     assert ('a.run', 'b.work') in calls(r)
+
+
+def test_self_and_inherited_method_calls(tmp_path):
+    (tmp_path / "m.py").write_text(
+        "class Base:\n"
+        "    def helper(self):\n        return 1\n"
+        "class Child(Base):\n"
+        "    def a(self):\n        return self.b() + self.helper()\n"
+        "    def b(self):\n        return 2\n"
+        "    @staticmethod\n"
+        "    def s(self):\n        return self.nope()\n"
+        "    def rebound(self):\n        self = object()\n        return self.b()\n"
+    )
+    from codemap.parser.ast_parser import parse_repo
+
+    calls = {
+        (e.source, e.target) for e in parse_repo(tmp_path).edges if e.type == "calls"
+    }
+    assert ("m.Child.a", "m.Child.b") in calls
+    assert ("m.Child.a", "m.Base.helper") in calls
+    assert not any(src == "m.Child.s" for src, _ in calls)
+    assert not any(src == "m.Child.rebound" for src, _ in calls)

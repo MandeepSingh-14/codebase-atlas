@@ -122,6 +122,11 @@ class _ModuleVisitor(ast.NodeVisitor):
         self.kinds = {name: "module"}
         self.parents: dict[str, str] = {}
         self.bindings: dict[str, dict[str, str | None]] = {name: {}}
+        # Method scope -> (receiver parameter name, owning class qname).
+        self.receivers: dict[str, tuple[str, str]] = {}
+        self.rebound: set[tuple[str, str]] = set()
+        # Class qname -> base-class expressions, resolved after parsing.
+        self.bases: dict[str, list[str]] = {}
 
     def location(self, node):
         return {
@@ -132,6 +137,8 @@ class _ModuleVisitor(ast.NodeVisitor):
 
     def bind(self, name: str, target: str | None):
         table = self.bindings[self.stack[-1]]
+        if name in table:
+            self.rebound.add((self.stack[-1], name))
         # Rebinding is ambiguous without control-flow analysis; do not guess.
         table[name] = target if name not in table else None
 
@@ -206,6 +213,7 @@ class _ModuleVisitor(ast.NodeVisitor):
         for expr in node.decorator_list:
             self.visit(expr)
         if isinstance(node, ast.ClassDef):
+            self.bases[qname] = [d for d in map(_dotted, node.bases) if d]
             for expr in node.bases:
                 self.visit(expr)
         else:
@@ -217,6 +225,11 @@ class _ModuleVisitor(ast.NodeVisitor):
             args += [x for x in (node.args.vararg, node.args.kwarg) if x]
             for arg in args:
                 self.bind(arg.arg, None)
+            if kind == "method" and node.args.posonlyargs + node.args.args:
+                decorators = {_dotted(d) for d in node.decorator_list}
+                if "staticmethod" not in decorators:
+                    first = (node.args.posonlyargs + node.args.args)[0].arg
+                    self.receivers[qname] = (first, parent)
         for child in node.body:
             self.visit(child)
         self.stack.pop()
@@ -279,6 +292,14 @@ class _ModuleVisitor(ast.NodeVisitor):
             # Method bodies cannot access class members as lexical variables.
             if self.kinds[scope] != "class" or scope == caller:
                 table = self.bindings[scope]
+                receiver = self.receivers.get(scope)
+                if (
+                    receiver
+                    and name == receiver[0]
+                    and len(attrs) == 1
+                    and (scope, name) not in self.rebound
+                ):
+                    return f"{receiver[1]}.{attrs[0]}"
                 if name in table:
                     target = table[name]
                     return (
@@ -338,12 +359,38 @@ def parse_repo(root: str | Path) -> ParseResult:
     # Repeated definitions share a display identity but are not resolved as calls.
     result.nodes = list({n.id: n for n in result.nodes}.values())
     module_ids = {n.id for n in result.nodes if n.type == "module"}
+    class_bases: dict[str, list[str]] = {}
+    for visitor in visitors:
+        for cls, exprs in visitor.bases.items():
+            parent = visitor.parents[cls]
+            resolved = (visitor.resolve(parent, expr) for expr in exprs)
+            class_bases[cls] = [r for r in resolved if r]
+
+    def inherited(target: str | None) -> str | None:
+        """Find `Class.attr` on a base class when Class itself lacks it."""
+        if not target or "." not in target:
+            return None
+        cls, attr = target.rsplit(".", 1)
+        seen: set[str] = set()
+        queue = list(class_bases.get(cls, []))
+        while queue:
+            base = queue.pop(0)
+            if base in seen:
+                continue
+            seen.add(base)
+            if f"{base}.{attr}" in callable_ids:
+                return f"{base}.{attr}"
+            queue.extend(class_bases.get(base, []))
+        return None
+
     for visitor in visitors:
         result.edges.extend(
             e for e in visitor.edges if e.type != "imports" or e.target in module_ids
         )
         for caller, name, location in visitor.calls:
             target = visitor.resolve(caller, name)
+            if target not in callable_ids:
+                target = inherited(target) or target
             if target in callable_ids:
                 result.edges.append(Edge(caller, target, "calls", [location]))
             else:
