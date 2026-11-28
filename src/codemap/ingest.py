@@ -8,6 +8,7 @@ escape the destination are skipped.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -77,11 +78,7 @@ class _HostCheckedRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download(repo: RepoRef, dest: Path) -> None:
-    ref = repo.ref or ""
-    if ref and not _REF_RE.match(ref):
-        raise IngestError("Invalid branch, tag, or commit.")
-    url = f"https://api.github.com/repos/{repo.owner}/{repo.repo}/tarball/{ref}"
+def _headers() -> dict[str, str]:
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "codebase-cartographer",
@@ -89,10 +86,97 @@ def _download(repo: RepoRef, dest: Path) -> None:
     token = os.environ.get("GITHUB_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _http_error(exc: urllib.error.HTTPError, what: str) -> IngestError:
+    if exc.code == 404:
+        return IngestError(f"Repository or ref not found (or private): {what}", 404)
+    if exc.code in (403, 429):
+        return IngestError(
+            "GitHub rate limit reached. Set GITHUB_TOKEN or try again later.", 429
+        )
+    return IngestError(f"GitHub returned HTTP {exc.code}.", 502)
+
+
+def api_get(path: str, params: dict[str, str] | None = None):
+    """GET a JSON document from api.github.com (path starts with '/')."""
+    url = "https://api.github.com" + path
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
     opener = urllib.request.build_opener(_HostCheckedRedirect)
     try:
         with opener.open(
-            urllib.request.Request(url, headers=headers), timeout=DOWNLOAD_TIMEOUT
+            urllib.request.Request(url, headers=_headers()), timeout=DOWNLOAD_TIMEOUT
+        ) as response:
+            return json.loads(response.read(5 * 1024 * 1024))
+    except urllib.error.HTTPError as exc:
+        raise _http_error(exc, path) from exc
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        raise IngestError("Could not reach GitHub.", 502) from exc
+
+
+def _check_ref(ref: str | None) -> str:
+    if ref and not _REF_RE.match(ref):
+        raise IngestError("Invalid branch, tag, or commit.")
+    return ref or ""
+
+
+def resolve_commit(repo: RepoRef) -> dict:
+    """Return repo metadata and the commit SHA the ref currently points at."""
+    ref = _check_ref(repo.ref)
+    base = f"/repos/{repo.owner}/{repo.repo}"
+    info = api_get(base)
+    target = ref or info.get("default_branch") or "HEAD"
+    commit = api_get(f"{base}/commits/{urllib.parse.quote(target, safe='')}")
+    return {
+        "slug": info.get("full_name", repo.slug),
+        "description": info.get("description"),
+        "stars": info.get("stargazers_count"),
+        "default_branch": info.get("default_branch"),
+        "private": bool(info.get("private")),
+        "html_url": info.get("html_url"),
+        "ref": target,
+        "sha": commit.get("sha"),
+        "commit_message": next(
+            iter(((commit.get("commit") or {}).get("message") or "").splitlines()), ""
+        ),
+    }
+
+
+def list_branches(repo: RepoRef) -> list[str]:
+    data = api_get(
+        f"/repos/{repo.owner}/{repo.repo}/branches", {"per_page": "100"}
+    )
+    return [b["name"] for b in data if isinstance(b, dict) and "name" in b]
+
+
+def search_repos(query: str) -> list[dict]:
+    query = query.strip()
+    if not query or len(query) > 200:
+        raise IngestError("Search query must be 1-200 characters.", 422)
+    data = api_get(
+        "/search/repositories",
+        {"q": f"{query} language:python", "per_page": "10", "sort": "stars"},
+    )
+    return [
+        {
+            "full_name": r["full_name"],
+            "description": r.get("description"),
+            "stars": r.get("stargazers_count"),
+            "url": r["html_url"],
+        }
+        for r in data.get("items", [])
+    ]
+
+
+def _download(repo: RepoRef, dest: Path) -> None:
+    ref = _check_ref(repo.ref)
+    url = f"https://api.github.com/repos/{repo.owner}/{repo.repo}/tarball/{ref}"
+    opener = urllib.request.build_opener(_HostCheckedRedirect)
+    try:
+        with opener.open(
+            urllib.request.Request(url, headers=_headers()), timeout=DOWNLOAD_TIMEOUT
         ) as response, dest.open("wb") as out:
             total = 0
             while chunk := response.read(64 * 1024):
@@ -104,15 +188,7 @@ def _download(repo: RepoRef, dest: Path) -> None:
                     )
                 out.write(chunk)
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise IngestError(
-                f"Repository or ref not found (or private): {repo.slug}", 404
-            ) from exc
-        if exc.code in (403, 429):
-            raise IngestError(
-                "GitHub rate limit reached. Set GITHUB_TOKEN or try again later.", 429
-            ) from exc
-        raise IngestError(f"GitHub returned HTTP {exc.code}.", 502) from exc
+        raise _http_error(exc, repo.slug) from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise IngestError("Could not reach GitHub.", 502) from exc
 

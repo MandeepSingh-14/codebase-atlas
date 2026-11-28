@@ -47,18 +47,52 @@ function clearSelection() {
 }
 async function analyze(event) {
   event.preventDefault();
-  const path = $('pathInput').value.trim(); if (!path || analyzing) return;
-  analyzing = true; updateControls(); $('status').textContent = 'Analyzing repository…';
+  let path = $('pathInput').value.trim(); if (!path || analyzing) return;
+  const branch = $('branchSelect').hidden ? '' : $('branchSelect').value;
+  if (branch && isGithubUrl(path) && !/\/tree\//.test(path)) path = path.replace(/\/+$/, '') + '/tree/' + branch;
+  analyzing = true; updateControls(); document.body.classList.add('busy');
+  $('status').textContent = isGithubUrl(path) ? 'Fetching from GitHub and analyzing…' : 'Analyzing repository…';
   try {
     const next = await request('/api/analyze', {path});
     generation++; data = next; history = []; transcript=[]; asking = false;
     showWelcome(); $('symbolSearch').value = ''; $('searchResults').replaceChildren();
     focusSet=null; clearSelection(); $('lod').value = next.nodes.length>60?'module':'all'; renderGraph(); populateExplorer(); loadBaselines();
     rememberPath(path); $('mapTitle').textContent=next.repository_name || 'Dependency map'; showPanel('map');
-    $('status').textContent = `${next.stats.files_parsed} files analyzed · ${next.stats.files_failed} failed`;
+    const src = next.source;
+    $('status').textContent = (src ? `${src.slug} @ ${String(src.sha || src.ref).slice(0,7)} · ` : '') + `${next.stats.files_parsed} files analyzed · ${next.stats.files_failed} failed`;
+    $('status').title = src ? `${src.description || ''}\n★ ${src.stars ?? '?'} · ${src.commit_message || ''}` : '';
   } catch (error) { $('status').textContent = error.message; }
-  finally { analyzing = false; updateControls(); }
+  finally { analyzing = false; document.body.classList.remove('busy'); updateControls(); }
 }
+const GITHUB_RE = /^https:\/\/(www\.)?github\.com\/[\w.-]+\/[\w.-]+/;
+function isGithubUrl(text) { return GITHUB_RE.test(text); }
+let suggestTimer = null, branchRepo = null;
+async function suggestRepos() {
+  const text = $('pathInput').value.trim();
+  const list = $('repoSuggestions'), branches = $('branchSelect');
+  if (isGithubUrl(text)) {
+    list.replaceChildren();
+    const repo = text.replace(/\/tree\/.*$/, '').replace(/\/+$/, '');
+    if (repo === branchRepo) return;
+    branchRepo = repo; branches.hidden = true;
+    try {
+      const r = await request('/api/github/branches?' + new URLSearchParams({repo}));
+      if (branchRepo !== repo) return;
+      branches.replaceChildren(...r.branches.map(b => { const o = element('option', b); o.value = b; return o; }));
+      const current = (text.match(/\/tree\/(.+)$/) || [])[1];
+      if (current && r.branches.includes(current)) branches.value = current;
+      branches.hidden = r.branches.length < 2;
+    } catch { branches.hidden = true; }
+    return;
+  }
+  branchRepo = null; branches.hidden = true;
+  if (!/^[\w .-]{3,}$/.test(text)) { list.replaceChildren(); return; }
+  try {
+    const r = await request('/api/github/search?' + new URLSearchParams({q: text}));
+    list.replaceChildren(...r.results.map(x => { const o = element('option', `★ ${x.stars} ${x.description || ''}`.slice(0, 90)); o.value = x.url; return o; }));
+  } catch { list.replaceChildren(); }
+}
+$('pathInput').addEventListener('input', () => { clearTimeout(suggestTimer); suggestTimer = setTimeout(suggestRepos, 400); });
 function renderGraph() {
   $('mapEmpty').hidden = true;
   if (typeof cytoscape === 'undefined') {

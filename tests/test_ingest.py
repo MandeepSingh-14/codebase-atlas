@@ -110,25 +110,105 @@ def test_extract_enforces_size_limit(monkeypatch):
     assert exc.value.status == 413
 
 
-def test_api_analyze_github_url(monkeypatch):
+def fake_github(monkeypatch, sha="a" * 40):
+    """Mock the GitHub API and tarball download; returns the download-call log."""
+    downloads = []
+
+    def api(path, params=None):
+        if path == "/repos/o/r":
+            return {
+                "full_name": "o/r",
+                "default_branch": "main",
+                "stargazers_count": 7,
+                "description": "demo",
+                "html_url": "https://github.com/o/r",
+            }
+        if path.startswith("/repos/o/r/commits/"):
+            return {"sha": sha, "commit": {"message": "first line\nbody"}}
+        if path == "/repos/o/r/branches":
+            return [{"name": "main"}, {"name": "dev"}]
+        if path == "/search/repositories":
+            return {
+                "items": [
+                    {
+                        "full_name": "o/r",
+                        "description": "d",
+                        "stargazers_count": 1,
+                        "html_url": "https://github.com/o/r",
+                    }
+                ]
+            }
+        raise IngestError("not found", 404)
+
     def download(repo, dest):
+        downloads.append(repo)
         members = {"o-r-1/": None}
         for f in SAMPLE.rglob("*.py"):
             members[f"o-r-1/{f.relative_to(SAMPLE).as_posix()}"] = f.read_bytes()
         make_tarball(dest, members)
 
+    monkeypatch.setattr(ingest, "api_get", api)
     monkeypatch.setattr(ingest, "_download", download)
+    return downloads
+
+
+def test_api_analyze_github_url(monkeypatch):
+    downloads = fake_github(monkeypatch, sha="b" * 40)
     r = client.post("/api/analyze", json={"path": "https://github.com/o/r"})
     assert r.status_code == 200
     body = r.json()
     assert body["repository_name"] == "o/r"
     assert body["stats"]["files_parsed"] >= 4
+    assert body["source"]["sha"] == "b" * 40
+    assert body["source"]["default_branch"] == "main"
+    assert body["source"]["commit_message"] == "first line"
+    assert downloads[0].ref == "b" * 40  # pinned to the resolved commit
+
+
+def test_same_commit_is_cached(monkeypatch):
+    downloads = fake_github(monkeypatch, sha="c" * 40)
+    first = client.post("/api/analyze", json={"path": "https://github.com/o/r"}).json()
+    second = client.post("/api/analyze", json={"path": "https://github.com/o/r"}).json()
+    assert first["analysis_id"] == second["analysis_id"]
+    assert len(downloads) == 1
+
+
+def test_rate_limited_resolve_falls_back_to_ref(monkeypatch):
+    downloads = fake_github(monkeypatch)
+
+    def limited(path, params=None):
+        raise IngestError("rate limited", 429)
+
+    monkeypatch.setattr(ingest, "api_get", limited)
+    r = client.post("/api/analyze", json={"path": "https://github.com/o/r/tree/dev"})
+    assert r.status_code == 200
+    assert downloads[0].ref == "dev"
+    assert "source" not in r.json()
+
+
+def test_branches_endpoint(monkeypatch):
+    fake_github(monkeypatch)
+    r = client.get("/api/github/branches", params={"repo": "https://github.com/o/r"})
+    assert r.json() == {"repo": "o/r", "branches": ["main", "dev"]}
+    bad = client.get("/api/github/branches", params={"repo": "/etc"})
+    assert bad.status_code == 422
+
+
+def test_search_endpoint(monkeypatch):
+    fake_github(monkeypatch)
+    r = client.get("/api/github/search", params={"q": "demo"})
+    assert r.json()["results"][0]["full_name"] == "o/r"
+    assert client.get("/api/github/search", params={"q": "  "}).status_code == 422
 
 
 def test_api_maps_ingest_errors(monkeypatch):
     def download(repo, dest):
         raise IngestError("Repository or ref not found", 404)
 
+    def api(path, params=None):
+        raise IngestError("Repository or ref not found", 404)
+
+    monkeypatch.setattr(ingest, "api_get", api)
     monkeypatch.setattr(ingest, "_download", download)
     r = client.post("/api/analyze", json={"path": "https://github.com/o/missing"})
     assert r.status_code == 404

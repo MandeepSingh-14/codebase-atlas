@@ -19,7 +19,15 @@ from pydantic import BaseModel, Field
 
 from codemap import explore
 from codemap.graph.builder import serialize_for_frontend
-from codemap.ingest import IngestError, fetched_repo, parse_github_url
+from codemap.ingest import (
+    IngestError,
+    RepoRef,
+    fetched_repo,
+    list_branches,
+    parse_github_url,
+    resolve_commit,
+    search_repos,
+)
 from codemap.knowledge import Analysis, Evidence
 from codemap.llm.chat import ask, configured_model
 from codemap.llm.narrator import explain_node, llm_available
@@ -33,6 +41,8 @@ MAX_ANALYSES = 8
 _analyses: OrderedDict[str, Analysis] = OrderedDict()
 _cache_lock = Lock()
 _last_analysis_id: str | None = None
+# (repo slug, commit sha, layout seed) -> analysis id, so a commit is parsed once.
+_by_commit: dict[tuple[str, str, int], str] = {}
 
 
 class AnalyzeRequest(BaseModel):
@@ -84,12 +94,27 @@ def analyze(req: AnalyzeRequest):
         repo = parse_github_url(cleaned)
     except IngestError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+    github_meta = None
     if repo is None:
         root = Path(cleaned).expanduser()
         if not cleaned or not root.is_dir():
             raise HTTPException(400, f"Not a directory: {cleaned}")
         source_ctx = nullcontext(root)
     else:
+        try:
+            github_meta = resolve_commit(repo)
+        except IngestError as exc:
+            # Missing repos fail fast; rate limits/outages fall back to the ref.
+            if exc.status == 404:
+                raise HTTPException(exc.status, str(exc)) from exc
+        if github_meta and github_meta["sha"]:
+            key = (github_meta["slug"].casefold(), github_meta["sha"], req.layout_seed)
+            with _cache_lock:
+                cached = _analyses.get(_by_commit.get(key, ""))
+                if cached:
+                    _analyses.move_to_end(cached.id)
+                    return cached.graph
+            repo = RepoRef(repo.owner, repo.repo, github_meta["sha"])
         source_ctx = fetched_repo(repo)
     try:
         with source_ctx as root:
@@ -110,6 +135,8 @@ def analyze(req: AnalyzeRequest):
     payload["analysis_id"] = analysis_id
     payload["repository_id"] = hashlib.sha256(repo_key.encode()).hexdigest()
     payload["repository_name"] = repo_name
+    if github_meta:
+        payload["source"] = {"type": "github", **github_meta}
     payload["created_at"] = datetime.now(UTC).isoformat()
     payload["diagnostics"] = parsed.diagnostics[:1000]
     payload["overview"] = explore.overview(payload)
@@ -118,9 +145,32 @@ def analyze(req: AnalyzeRequest):
     with _cache_lock:
         _analyses[analysis_id] = analysis
         _last_analysis_id = analysis_id
+        if github_meta and github_meta["sha"]:
+            _by_commit[key] = analysis_id
         while len(_analyses) > MAX_ANALYSES:
             _analyses.popitem(last=False)
+        for k in [k for k, v in _by_commit.items() if v not in _analyses]:
+            del _by_commit[k]
     return payload
+
+
+@app.get("/api/github/branches")
+def github_branches(repo: str):
+    ref = parse_github_url(repo)
+    if ref is None:
+        raise HTTPException(422, "Expected a https://github.com/owner/repo URL.")
+    try:
+        return {"repo": ref.slug, "branches": list_branches(ref)}
+    except IngestError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@app.get("/api/github/search")
+def github_search(q: str):
+    try:
+        return {"results": search_repos(q)}
+    except IngestError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
 
 @app.post("/api/chat")
