@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv lock --check
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen
+      - run: uv run pytest -q
+      - run: uv run python evals/run_evals.py
+
+  docker:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: codebase-cartographer:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test the image
+        run: |
+          docker run -d --name cc -p 8767:8767 \
+            -e CODEMAP_PASSWORD=ci-test \
+            -v "${{ github.workspace }}/tests/fixtures:/repos:ro" \
+            codebase-cartographer:ci
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8767/api/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8767/api/health
+          code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          test "$(code http://127.0.0.1:8767/)" = 401
+          test "$(code -u codemap:ci-test http://127.0.0.1:8767/)" = 200
+          test "$(code -u codemap:ci-test -H 'content-type: application/json' \
+            -d '{"path":"/repos/sample_pkg"}' http://127.0.0.1:8767/api/analyze)" = 200
+          test "$(code -u codemap:ci-test -H 'content-type: application/json' \
+            -d '{"path":"/etc"}' http://127.0.0.1:8767/api/analyze)" = 403
+      - if: failure()
+        run: docker logs cc

@@ -1,0 +1,62 @@
+name: Deploy
+
+# Manual deploy of a published image to a Docker host over SSH.
+# Configure the `production` environment (Settings > Environments) with required
+# reviewers and these secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY.
+# Optional secrets passed to the container: CODEMAP_PASSWORD, GH_API_TOKEN, OPENAI_API_KEY.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag to deploy (e.g. 0.2.0, edge, sha-abc1234)
+        required: true
+        default: edge
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    steps:
+      - name: Check configuration
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: test -n "$HOST" || { echo "DEPLOY_HOST secret is not set"; exit 1; }
+      - name: Install SSH key
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
+      - name: Pull and restart
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ inputs.tag }}
+          CODEMAP_PASSWORD: ${{ secrets.CODEMAP_PASSWORD }}
+          GH_API_TOKEN: ${{ secrets.GH_API_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: |
+          ssh -i ~/.ssh/id_deploy "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
+            "IMAGE='$IMAGE' CODEMAP_PASSWORD='$CODEMAP_PASSWORD' GITHUB_TOKEN='$GH_API_TOKEN' OPENAI_API_KEY='$OPENAI_API_KEY' bash -s" <<'REMOTE'
+          set -euo pipefail
+          docker pull "$IMAGE"
+          docker rm -f cartographer 2>/dev/null || true
+          docker run -d --name cartographer --restart unless-stopped \
+            -p 127.0.0.1:8767:8767 \
+            -e CODEMAP_PASSWORD -e GITHUB_TOKEN -e OPENAI_API_KEY \
+            "$IMAGE"
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:8767/api/health && exit 0
+            sleep 2
+          done
+          docker logs cartographer
+          exit 1
+          REMOTE
