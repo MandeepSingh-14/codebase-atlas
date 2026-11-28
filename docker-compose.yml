@@ -1,0 +1,17 @@
+services:
+  cartographer:
+    build: .
+    image: codebase-cartographer
+    ports:
+      - "8767:8767"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # Set a password before exposing this beyond localhost.
+      CODEMAP_PASSWORD: ${CODEMAP_PASSWORD:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+    volumes:
+      # Optional: mount local repositories to analyze them by path (/repos/<name>).
+      - ${REPOS_DIR:-./tests/fixtures}:/repos:ro
+    restart: unless-stopped
