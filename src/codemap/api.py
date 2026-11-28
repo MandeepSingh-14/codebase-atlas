@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 from collections import OrderedDict
-from datetime import datetime, timezone
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Literal
@@ -18,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from codemap import explore
 from codemap.graph.builder import serialize_for_frontend
+from codemap.ingest import IngestError, fetched_repo, parse_github_url
 from codemap.knowledge import Analysis, Evidence
 from codemap.llm.chat import ask, configured_model
 from codemap.llm.narrator import explain_node, llm_available
@@ -78,20 +80,37 @@ def health():
 @app.post("/api/analyze")
 def analyze(req: AnalyzeRequest):
     cleaned = req.path.strip().strip('"').strip("'").strip()
-    root = Path(cleaned).expanduser()
-    if not cleaned or not root.is_dir():
-        raise HTTPException(400, f"Not a directory: {cleaned}")
-    parsed = parse_repo(root)
+    try:
+        repo = parse_github_url(cleaned)
+    except IngestError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    if repo is None:
+        root = Path(cleaned).expanduser()
+        if not cleaned or not root.is_dir():
+            raise HTTPException(400, f"Not a directory: {cleaned}")
+        source_ctx = nullcontext(root)
+    else:
+        source_ctx = fetched_repo(repo)
+    try:
+        with source_ctx as root:
+            parsed = parse_repo(root)
+            resolved = root.resolve()
+            repo_name = repo.slug if repo else resolved.name
+            repo_key = (
+                f"github:{repo.slug}@{repo.ref or 'default'}".casefold()
+                if repo
+                else str(resolved).casefold()
+            )
+    except IngestError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
     if parsed.files_parsed == 0:
         raise HTTPException(422, "No parseable Python files found under that path.")
     payload = serialize_for_frontend(parsed, layout_seed=req.layout_seed)
     analysis_id = uuid4().hex
     payload["analysis_id"] = analysis_id
-    payload["repository_id"] = hashlib.sha256(
-        str(root.resolve()).casefold().encode()
-    ).hexdigest()
-    payload["repository_name"] = root.resolve().name
-    payload["created_at"] = datetime.now(timezone.utc).isoformat()
+    payload["repository_id"] = hashlib.sha256(repo_key.encode()).hexdigest()
+    payload["repository_name"] = repo_name
+    payload["created_at"] = datetime.now(UTC).isoformat()
     payload["diagnostics"] = parsed.diagnostics[:1000]
     payload["overview"] = explore.overview(payload)
     analysis = Analysis(analysis_id, payload, parsed.sources)

@@ -10,7 +10,7 @@
 <body>
 <header class="app-header">
   <div class="brand"><span class="mark">◈</span><div>Cartographer<small>YOUR CODE, CONNECTED</small></div></div>
-  <form id="analyzeForm"><label class="sr-only" for="pathInput">Repository path</label><input id="pathInput" placeholder="Local path to a Python repository" required><button id="analyzeBtn" class="primary">Analyze</button></form>
+  <form id="analyzeForm"><label class="sr-only" for="pathInput">Repository path or GitHub URL</label><input id="pathInput" placeholder="Local path or GitHub URL (https://github.com/owner/repo)" required><button id="analyzeBtn" class="primary">Analyze</button></form>
   <div class="connection"><span id="connectionDot" class="dot"></span><span id="status" role="status">Connecting…</span><button id="retryBtn" type="button" hidden>Reconnect</button></div>
 </header>
 <nav class="mobile-nav" aria-label="Workspace views"><button data-view="explore">Explore</button><button data-view="map" class="active">Map</button><button data-view="inspect">Inspect</button><button data-view="chat">Ask AI</button></nav>
