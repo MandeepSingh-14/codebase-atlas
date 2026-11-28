@@ -102,22 +102,47 @@ function renderGraph() {
   }
   if (cy) cy.destroy();
   const scale = Math.max(250, Math.sqrt(data.nodes.length) * 60);
-  const elements = data.nodes.map(n => ({data:{id:n.id,label:n.name,type:n.type,node:n},position:{x:n.x*scale,y:n.y*scale}}));
+  // Size by importance (degree centrality); label only the most central, non-test nodes.
+  const isTest = n => /(^|\/)tests?\//.test(n.file||'') || /(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/.test(n.file||'');
+  const maxC = Math.max(1e-9, ...data.nodes.map(n=>n.centrality||0));
+  const pool = data.nodes.length>60 ? data.nodes.filter(n=>n.type==='module'&&!isTest(n)) : data.nodes;
+  const ranked = pool.map(n=>n.centrality||0).sort((x,y)=>y-x);
+  const hubCut = data.nodes.length<=30 ? -1 : (ranked[Math.min(ranked.length-1, Math.max(6, Math.floor(ranked.length*.2)))] ?? 0);
+  const inPool = new Set(pool.map(n=>n.id));
+  const elements = data.nodes.map(n => {
+    const boost = Math.sqrt((n.centrality||0)/maxC), base = n.type==='module'?16:10, span = n.type==='module'?30:18;
+    const classes = [];
+    if (inPool.has(n.id) && ((n.centrality||0)>hubCut || n.is_entrypoint)) classes.push('hub');
+    if (isTest(n)) classes.push('test');
+    return {data:{id:n.id,label:n.name,type:n.type,node:n,size:base+span*boost},classes:classes.join(' '),position:{x:n.x*scale,y:n.y*scale}};
+  });
   data.edges.forEach((e,i) => elements.push({data:{id:`edge:${i}`,source:e.source,target:e.target,etype:e.type,edge:e}}));
+  const dense = data.edges.length > 1500;
   cy = cytoscape({container:$('cy'),elements,layout:{name:'preset',padding:40},minZoom:.05,maxZoom:4,style:[
-    {selector:'node',style:{'background-color':el=>COLORS[el.data('type')],label:'data(label)',color:'#dce8f6','font-size':11,'text-wrap':'wrap','text-max-width':110,'min-zoomed-font-size':8,'text-opacity':0,'text-valign':'bottom','text-margin-y':6,'text-outline-color':'#0b1018','text-outline-width':2,width:el=>el.data('type')==='module'?24:16,height:el=>el.data('type')==='module'?24:16,'border-width':el=>el.data('node').is_entrypoint?3:0,'border-color':'#ebc77b'}},
-    {selector:'edge',style:{width:1,'line-color':'#334356','target-arrow-color':'#334356','target-arrow-shape':'triangle','curve-style':'bezier',opacity:.65}},
-    {selector:'edge[etype="calls"]',style:{'line-color':'#477669','target-arrow-color':'#71d7bf'}},
-    {selector:'node[type="module"], node[type="class"], node.hover, node:selected, node.evidence',style:{'text-opacity':1}},
-    {selector:'edge.evidence',style:{'line-color':'#74dbc1','target-arrow-color':'#74dbc1',width:2}},
+    {selector:'node',style:{'background-color':el=>COLORS[el.data('type')],label:'data(label)',color:'#dce8f6','font-size':11,'text-wrap':'ellipsis','text-max-width':120,'min-zoomed-font-size':9,'text-opacity':0,'text-valign':'bottom','text-margin-y':5,'text-outline-color':'#0b1018','text-outline-width':2,width:'data(size)',height:'data(size)','border-width':el=>el.data('node').is_entrypoint?3:1,'border-color':el=>el.data('node').is_entrypoint?'#ebc77b':'#0b1018','border-opacity':.9}},
+    {selector:'edge',style:{width:1,'line-color':'#2b3b4f','target-arrow-color':'#2b3b4f','target-arrow-shape':'triangle','arrow-scale':.7,'curve-style':dense?'haystack':'bezier',opacity:.5}},
+    {selector:'edge[etype="contains"]',style:{'line-style':'dotted','target-arrow-shape':'none',opacity:.22,width:.8}},
+    {selector:'edge[etype="imports"]',style:{'line-color':'#3d6aa8','target-arrow-color':'#3d6aa8',opacity:.45}},
+    {selector:'edge[etype="calls"]',style:{'line-color':'#2f9a82','target-arrow-color':'#5fd3b8',width:1.5,opacity:.8}},
+    {selector:'node.hub, node.hover, node.hoodlabel, node:selected, node.evidence',style:{'text-opacity':1}},
+    {selector:'node.test',style:{opacity:.5,width:12,height:12}},
+    {selector:'.dim',style:{opacity:.1}},
+    {selector:'node.hood, edge.hood',style:{opacity:1}},
+    {selector:'edge.hood',style:{width:2,'line-color':'#8fdcc9','target-arrow-color':'#8fdcc9'}},
+    {selector:'edge.evidence',style:{'line-color':'#74dbc1','target-arrow-color':'#74dbc1',width:2,opacity:1}},
     {selector:'.evidence',style:{'border-color':'#71d7bf','border-width':4}},
     {selector:'node:selected',style:{'border-color':'#fff','border-width':3}},
     {selector:'.filtered',style:{display:'none'}}
   ]});
   cy.on('tap','node',event => selectNode(event.target.id()));
   cy.on('tap','edge',event=>showRelationship(event.target.data('edge')));
-  cy.on('mouseover','node',event=>event.target.addClass('hover'));
-  cy.on('mouseout','node',event=>event.target.removeClass('hover'));
+  cy.on('mouseover','node',event=>{
+    const node = event.target; node.addClass('hover');
+    const hood = node.closedNeighborhood();
+    cy.elements().addClass('dim'); hood.removeClass('dim').addClass('hood');
+    if (hood.nodes().length <= 25) hood.nodes().addClass('hoodlabel');  // skip labels for huge hubs
+  });
+  cy.on('mouseout','node',event=>{event.target.removeClass('hover'); cy.elements().removeClass('dim hood hoodlabel');});
   applyDetail(); arrangeVisible();
 }
 function updateStats() {
@@ -254,9 +279,14 @@ function showPanel(view) {
 function arrangeVisible() {
   if (!cy) return;
   const visible=cy.elements().filter(el=>!el.hasClass('filtered'));
-  if (!visible.nodes().length) return;
-  const columns=Math.max(1,Math.ceil(Math.sqrt(visible.nodes().length * Math.max(.5,$('cy').clientWidth/Math.max(1,$('cy').clientHeight)))));
-  visible.layout({name:'grid',cols:columns,avoidOverlap:true,avoidOverlapPadding:55,nodeDimensionsIncludeLabels:true,spacingFactor:1.15,animate:false,padding:35}).run();
+  const count=visible.nodes().length;
+  if (!count) return;
+  // Force-directed layout so related code clusters together; very large graphs get a short refinement
+  // starting from the server's precomputed positions (a full run would freeze the page).
+  visible.layout({name:'cose',animate:false,randomize:false,padding:40,fit:true,
+    numIter:count>1000?50:count>400?600:1500,nodeRepulsion:()=>count>400?14000:9000,
+    idealEdgeLength:e=>e.data('etype')==='contains'?30:count>400?70:95,edgeElasticity:e=>e.data('etype')==='contains'?200:80,
+    gravity:.6,componentSpacing:35,nodeOverlap:24,nestingFactor:1.2,coolingFactor:.97}).run();
 }
 function nodeButton(id, suffix='') {
   const b=button(id+suffix,()=>{highlight([id]);selectNode(id);});
