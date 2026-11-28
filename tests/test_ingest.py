@@ -76,7 +76,9 @@ def fake_download(files, **kw):
 
 def test_fetched_repo_extracts_and_cleans_up(monkeypatch):
     monkeypatch.setattr(
-        ingest, "_download", fake_download({"o-r-abc/": None, "o-r-abc/a.py": b"x = 1\n"})
+        ingest,
+        "_download",
+        fake_download({"o-r-abc/": None, "o-r-abc/a.py": b"x = 1\n"}),
     )
     with fetched_repo(RepoRef("o", "r")) as root:
         assert root.name == "r"
@@ -102,9 +104,7 @@ def test_extract_skips_traversal_and_symlinks(monkeypatch):
 
 def test_extract_enforces_size_limit(monkeypatch):
     monkeypatch.setattr(ingest, "MAX_EXTRACTED_BYTES", 10)
-    monkeypatch.setattr(
-        ingest, "_download", fake_download({"top/a.py": b"x" * 100})
-    )
+    monkeypatch.setattr(ingest, "_download", fake_download({"top/a.py": b"x" * 100}))
     with pytest.raises(IngestError) as exc, fetched_repo(RepoRef("o", "r")):
         pass
     assert exc.value.status == 413

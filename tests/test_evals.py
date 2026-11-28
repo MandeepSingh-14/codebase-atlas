@@ -1,6 +1,6 @@
 """Tests for the evaluation metrics -- pure functions."""
 
-from codemap.evals.metrics import precision_recall_f1, top_k_accuracy, evaluate_repo
+from codemap.evals.metrics import evaluate_repo, precision_recall_f1, top_k_accuracy
 
 
 def test_perfect_detection():

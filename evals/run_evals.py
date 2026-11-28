@@ -17,14 +17,14 @@ from pathlib import Path
 
 import yaml
 
-from codemap.parser.ast_parser import parse_repo
+from codemap.evals.metrics import evaluate_repo
 from codemap.graph.builder import (
     build_graph,
     degree_centrality_ranking,
     entrypoint_ids,
     most_central_node,
 )
-from codemap.evals.metrics import evaluate_repo
+from codemap.parser.ast_parser import parse_repo
 
 PROJECT_ROOT = Path(__file__).parent.parent
 

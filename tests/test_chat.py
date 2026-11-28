@@ -1,12 +1,13 @@
 from types import SimpleNamespace as NS
 
 import pytest
+from fastapi.testclient import TestClient
+
 from codemap.api import app
 from codemap.graph.builder import serialize_for_frontend
 from codemap.knowledge import Analysis, Evidence
 from codemap.llm import chat
 from codemap.parser.ast_parser import parse_repo
-from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
@@ -237,5 +238,5 @@ def test_source_html_is_returned_as_data(tmp_path):
 
 
 def test_entry_point_search_uses_metadata(analysis):
-    result = Evidence(analysis).search_symbols('Where are the entry points?')
-    assert result['matches'][0]['id'] in ('app', 'app.main')
+    result = Evidence(analysis).search_symbols("Where are the entry points?")
+    assert result["matches"][0]["id"] in ("app", "app.main")

@@ -50,7 +50,9 @@ def compute_layout(g: nx.DiGraph, layout_seed: int = 42) -> dict[str, dict[str, 
         return {}
     # spring_layout on the undirected view gives a reasonable organic map.
     pos = nx.spring_layout(g.to_undirected(), seed=layout_seed, k=None)
-    return {node_id: {"x": float(xy[0]), "y": float(xy[1])} for node_id, xy in pos.items()}
+    return {
+        node_id: {"x": float(xy[0]), "y": float(xy[1])} for node_id, xy in pos.items()
+    }
 
 
 def serialize_for_frontend(parse_result: ParseResult, layout_seed: int = 42) -> dict:
@@ -70,7 +72,9 @@ def serialize_for_frontend(parse_result: ParseResult, layout_seed: int = 42) -> 
 
     return {
         "nodes": nodes_out,
-        "edges": [e.to_dict() for e in parse_result.edges if e.source in g and e.target in g],
+        "edges": [
+            e.to_dict() for e in parse_result.edges if e.source in g and e.target in g
+        ],
         "stats": parse_result.to_dict()["stats"],
         "entrypoints": entrypoint_ids(parse_result),
         "most_central": most_central_node(g),

@@ -145,9 +145,7 @@ def resolve_commit(repo: RepoRef) -> dict:
 
 
 def list_branches(repo: RepoRef) -> list[str]:
-    data = api_get(
-        f"/repos/{repo.owner}/{repo.repo}/branches", {"per_page": "100"}
-    )
+    data = api_get(f"/repos/{repo.owner}/{repo.repo}/branches", {"per_page": "100"})
     return [b["name"] for b in data if isinstance(b, dict) and "name" in b]
 
 
@@ -175,9 +173,13 @@ def _download(repo: RepoRef, dest: Path) -> None:
     url = f"https://api.github.com/repos/{repo.owner}/{repo.repo}/tarball/{ref}"
     opener = urllib.request.build_opener(_HostCheckedRedirect)
     try:
-        with opener.open(
-            urllib.request.Request(url, headers=_headers()), timeout=DOWNLOAD_TIMEOUT
-        ) as response, dest.open("wb") as out:
+        with (
+            opener.open(
+                urllib.request.Request(url, headers=_headers()),
+                timeout=DOWNLOAD_TIMEOUT,
+            ) as response,
+            dest.open("wb") as out,
+        ):
             total = 0
             while chunk := response.read(64 * 1024):
                 total += len(chunk)

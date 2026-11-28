@@ -47,10 +47,15 @@ def test_entrypoint_detection(parsed_sample):
 
 
 def test_contains_edges(parsed_sample):
-    contains = {(e.source, e.target) for e in parsed_sample.edges if e.type == "contains"}
+    contains = {
+        (e.source, e.target) for e in parsed_sample.edges if e.type == "contains"
+    }
     assert ("core", "core.Calculator") in contains
     assert ("core.Calculator", "core.Calculator.compute") in contains
-    assert ("util.helpers.Formatter", "util.helpers.Formatter.format_number") in contains
+    assert (
+        "util.helpers.Formatter",
+        "util.helpers.Formatter.format_number",
+    ) in contains
 
 
 def test_import_edges_resolved_to_internal_ids(parsed_sample):

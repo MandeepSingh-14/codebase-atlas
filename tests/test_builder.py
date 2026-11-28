@@ -4,9 +4,9 @@ from codemap.graph.builder import (
     build_graph,
     compute_layout,
     degree_centrality_ranking,
+    entrypoint_ids,
     most_central_node,
     serialize_for_frontend,
-    entrypoint_ids,
 )
 
 
@@ -67,6 +67,7 @@ def test_import_chain_is_connected(parsed_sample):
 
 def test_empty_graph_handled():
     from codemap.parser.models import ParseResult
+
     payload = serialize_for_frontend(ParseResult())
     assert payload["nodes"] == []
     assert payload["most_central"] is None

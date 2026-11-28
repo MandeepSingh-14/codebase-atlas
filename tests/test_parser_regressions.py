@@ -123,16 +123,30 @@ def test_redefinitions_have_unique_display_ids_and_no_guessed_calls(tmp_path):
 
 
 def test_src_layout_resolves_package_imports(tmp_path):
-    r = parse(tmp_path, {'src/pkg/__init__.py':'', 'src/pkg/a.py':'from pkg.b import work\ndef run(): work()', 'src/pkg/b.py':'def work(): pass'})
-    assert ('pkg.a.run', 'pkg.b.work') in calls(r)
-    assert 'src/pkg/a.py' in r.sources
+    r = parse(
+        tmp_path,
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/a.py": "from pkg.b import work\ndef run(): work()",
+            "src/pkg/b.py": "def work(): pass",
+        },
+    )
+    assert ("pkg.a.run", "pkg.b.work") in calls(r)
+    assert "src/pkg/a.py" in r.sources
 
 
 def test_analyzed_package_root_can_be_imported_by_name(tmp_path):
-    root = tmp_path/'sample_pkg'
+    root = tmp_path / "sample_pkg"
     root.mkdir()
-    r = parse(root, {'__init__.py':'', 'a.py':'import sample_pkg.b\ndef run(): sample_pkg.b.work()', 'b.py':'def work(): pass'})
-    assert ('a.run', 'b.work') in calls(r)
+    r = parse(
+        root,
+        {
+            "__init__.py": "",
+            "a.py": "import sample_pkg.b\ndef run(): sample_pkg.b.work()",
+            "b.py": "def work(): pass",
+        },
+    )
+    assert ("a.run", "b.work") in calls(r)
 
 
 def test_self_and_inherited_method_calls(tmp_path):

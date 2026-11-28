@@ -32,9 +32,11 @@ from codemap.knowledge import Analysis, Evidence
 from codemap.llm.chat import ask, configured_model
 from codemap.llm.narrator import explain_node, llm_available
 from codemap.parser.ast_parser import parse_repo
+from codemap.security import check_local_path, guard
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 app = FastAPI(title="Codebase Cartographer", version="0.2.0")
+app.middleware("http")(guard)
 STATIC_DIR = Path(__file__).parent / "static"
 # Bounded, single-process local cache; analysis IDs isolate browser tabs.
 MAX_ANALYSES = 8
@@ -99,6 +101,7 @@ def analyze(req: AnalyzeRequest):
         root = Path(cleaned).expanduser()
         if not cleaned or not root.is_dir():
             raise HTTPException(400, f"Not a directory: {cleaned}")
+        check_local_path(root)
         source_ctx = nullcontext(root)
     else:
         try:

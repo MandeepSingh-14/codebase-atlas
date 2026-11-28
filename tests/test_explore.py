@@ -1,6 +1,7 @@
+from fastapi.testclient import TestClient
+
 from codemap.api import app
 from codemap.explore import walk
-from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
@@ -162,9 +163,9 @@ def test_analysis_list_never_contains_source_or_credentials(tmp_path):
 
 
 def test_frontend_assets_are_served_locally():
-    page=client.get('/')
-    assert '/static/vendor/cytoscape.min.js' in page.text
-    assert 'https://cdnjs' not in page.text
-    library=client.get('/static/vendor/cytoscape.min.js')
-    assert library.status_code==200 and len(library.content)>100000
-    assert client.get('/static/vendor/LICENSE.cytoscape').status_code==200
+    page = client.get("/")
+    assert "/static/vendor/cytoscape.min.js" in page.text
+    assert "https://cdnjs" not in page.text
+    library = client.get("/static/vendor/cytoscape.min.js")
+    assert library.status_code == 200 and len(library.content) > 100000
+    assert client.get("/static/vendor/LICENSE.cytoscape").status_code == 200

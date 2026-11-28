@@ -18,7 +18,7 @@ def llm_available() -> bool:
     """True only if some provider key is configured. Keeps the app fully
     functional offline / in CI without any keys."""
     return any(
-        os.getenv(k) and not os.getenv(k, '').startswith('your_')
+        os.getenv(k) and not os.getenv(k, "").startswith("your_")
         for k in ("OPENAI_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY")
     )
 
@@ -28,7 +28,7 @@ def _fallback_explanation(node: dict, neighbors: list[dict]) -> str:
     parts = [f"`{node['qualified_name']}` is a {node['type']}"]
     if node.get("docstring"):
         first_line = node["docstring"].strip().splitlines()[0]
-        parts.append(f"documented as: \"{first_line}\"")
+        parts.append(f'documented as: "{first_line}"')
     if node.get("is_entrypoint"):
         parts.append("It looks like an entry point into the codebase.")
     if neighbors:
@@ -48,7 +48,10 @@ def explain_node(
     the LLM call fails -- callers always get a usable explanation.
     """
     if not llm_available():
-        return {"explanation": _fallback_explanation(node, neighbors), "source": "fallback"}
+        return {
+            "explanation": _fallback_explanation(node, neighbors),
+            "source": "fallback",
+        }
 
     try:
         from litellm import completion
@@ -74,4 +77,7 @@ def explain_node(
         return {"explanation": text.strip(), "source": "llm"}
     except Exception:
         # Any failure (bad key, network, rate limit) -> graceful fallback.
-        return {"explanation": _fallback_explanation(node, neighbors), "source": "fallback"}
+        return {
+            "explanation": _fallback_explanation(node, neighbors),
+            "source": "fallback",
+        }
