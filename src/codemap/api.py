@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
+import time
 from collections import OrderedDict
 from contextlib import nullcontext
 from datetime import UTC, datetime
@@ -13,7 +16,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,23 +31,28 @@ from codemap.ingest import (
     resolve_commit,
     search_repos,
 )
+from codemap.jobs import JobError, JobRunner, QueueFull
 from codemap.knowledge import Analysis, Evidence
 from codemap.llm.chat import ask, configured_model
 from codemap.llm.narrator import explain_node, llm_available
-from codemap.parser.ast_parser import parse_repo
+from codemap.obs import configure_logging, observe, record_analysis, render_metrics
+from codemap.parser.ast_parser import AnalysisTimeout, parse_repo
 from codemap.security import check_local_path, guard
+from codemap.store import Store
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 app = FastAPI(title="Codebase Cartographer", version="0.2.0")
 app.middleware("http")(guard)
+app.middleware("http")(observe)  # added last, so it wraps auth and rate limiting
+configure_logging()
+log = logging.getLogger("codemap.api")
 STATIC_DIR = Path(__file__).parent / "static"
-# Bounded, single-process local cache; analysis IDs isolate browser tabs.
+# Hot cache in front of the SQLite store; analysis IDs isolate browser tabs.
 MAX_ANALYSES = 8
 _analyses: OrderedDict[str, Analysis] = OrderedDict()
 _cache_lock = Lock()
 _last_analysis_id: str | None = None
-# (repo slug, commit sha, layout seed) -> analysis id, so a commit is parsed once.
-_by_commit: dict[tuple[str, str, int], str] = {}
+jobs = JobRunner()
 
 
 class AnalyzeRequest(BaseModel):
@@ -69,15 +77,27 @@ class ChatRequest(BaseModel):
     history: list[Turn] = Field(default_factory=list, max_length=8)
 
 
+def _remember(analysis: Analysis) -> None:
+    with _cache_lock:
+        _analyses[analysis.id] = analysis
+        _analyses.move_to_end(analysis.id)
+        while len(_analyses) > MAX_ANALYSES:
+            _analyses.popitem(last=False)
+
+
 def get_analysis(analysis_id: str | None) -> Analysis:
     with _cache_lock:
         analysis = _analyses.get(analysis_id)
-        if analysis is None:
-            raise HTTPException(
-                404, "Analysis expired or unknown. Analyze the repository again."
-            )
-        _analyses.move_to_end(analysis.id)
-        return analysis
+        if analysis is not None:
+            _analyses.move_to_end(analysis.id)
+            return analysis
+    analysis = Store().load(analysis_id) if analysis_id else None
+    if analysis is None:
+        raise HTTPException(
+            404, "Analysis expired or unknown. Analyze the repository again."
+        )
+    _remember(analysis)
+    return analysis
 
 
 @app.get("/api/health")
@@ -89,9 +109,20 @@ def health():
     }
 
 
-@app.post("/api/analyze")
-def analyze(req: AnalyzeRequest):
-    cleaned = req.path.strip().strip('"').strip("'").strip()
+def run_analysis(path: str, layout_seed: int) -> dict:
+    """Analyze a local path or GitHub URL; returns the graph payload."""
+    started = time.perf_counter()
+    ok = False
+    try:
+        payload = _run_analysis(path, layout_seed)
+        ok = True
+        return payload
+    finally:
+        record_analysis(time.perf_counter() - started, ok)
+
+
+def _run_analysis(path: str, layout_seed: int) -> dict:
+    cleaned = path.strip().strip('"').strip("'").strip()
     try:
         repo = parse_github_url(cleaned)
     except IngestError as exc:
@@ -111,17 +142,19 @@ def analyze(req: AnalyzeRequest):
             if exc.status == 404:
                 raise HTTPException(exc.status, str(exc)) from exc
         if github_meta and github_meta["sha"]:
-            key = (github_meta["slug"].casefold(), github_meta["sha"], req.layout_seed)
-            with _cache_lock:
-                cached = _analyses.get(_by_commit.get(key, ""))
-                if cached:
-                    _analyses.move_to_end(cached.id)
-                    return cached.graph
+            cached_id = Store().find_commit(
+                github_meta["slug"], github_meta["sha"], layout_seed
+            )
+            if cached_id:
+                try:
+                    return get_analysis(cached_id).graph
+                except HTTPException:
+                    pass  # pruned between lookup and load; re-analyze
             repo = RepoRef(repo.owner, repo.repo, github_meta["sha"])
         source_ctx = fetched_repo(repo)
     try:
         with source_ctx as root:
-            parsed = parse_repo(root)
+            parsed = parse_repo(root, deadline=time.monotonic() + _timeout())
             resolved = root.resolve()
             repo_name = repo.slug if repo else resolved.name
             repo_key = (
@@ -131,9 +164,13 @@ def analyze(req: AnalyzeRequest):
             )
     except IngestError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+    except AnalysisTimeout as exc:
+        raise HTTPException(
+            422, f"Analysis exceeded {_timeout():.0f}s; the repository is too large."
+        ) from exc
     if parsed.files_parsed == 0:
         raise HTTPException(422, "No parseable Python files found under that path.")
-    payload = serialize_for_frontend(parsed, layout_seed=req.layout_seed)
+    payload = serialize_for_frontend(parsed, layout_seed=layout_seed)
     analysis_id = uuid4().hex
     payload["analysis_id"] = analysis_id
     payload["repository_id"] = hashlib.sha256(repo_key.encode()).hexdigest()
@@ -145,16 +182,69 @@ def analyze(req: AnalyzeRequest):
     payload["overview"] = explore.overview(payload)
     analysis = Analysis(analysis_id, payload, parsed.sources)
     global _last_analysis_id
-    with _cache_lock:
-        _analyses[analysis_id] = analysis
-        _last_analysis_id = analysis_id
-        if github_meta and github_meta["sha"]:
-            _by_commit[key] = analysis_id
-        while len(_analyses) > MAX_ANALYSES:
-            _analyses.popitem(last=False)
-        for k in [k for k, v in _by_commit.items() if v not in _analyses]:
-            del _by_commit[k]
+    _remember(analysis)
+    _last_analysis_id = analysis_id
+    Store().save(
+        analysis,
+        slug=github_meta["slug"] if github_meta else None,
+        sha=github_meta["sha"] if github_meta else None,
+        seed=layout_seed,
+    )
+    log.info(
+        "analysis complete",
+        extra={
+            "analysis_id": analysis_id,
+            "repo": repo_name,
+            "files": parsed.files_parsed,
+            "nodes": len(payload["nodes"]),
+            "edges": len(payload["edges"]),
+        },
+    )
     return payload
+
+
+def _timeout() -> float:
+    return float(os.environ.get("CODEMAP_ANALYSIS_TIMEOUT", "60"))
+
+
+@app.post("/api/analyze")
+def analyze(req: AnalyzeRequest):
+    """Synchronous analysis, kept for scripts. The UI uses /api/jobs."""
+    return run_analysis(req.path, req.layout_seed)
+
+
+def _job_body(path: str, layout_seed: int) -> str:
+    try:
+        return run_analysis(path, layout_seed)["analysis_id"]
+    except HTTPException as exc:
+        raise JobError(str(exc.detail), exc.status_code) from exc
+
+
+@app.post("/api/jobs", status_code=202)
+def submit_job(req: AnalyzeRequest):
+    try:
+        job = jobs.submit(lambda: _job_body(req.path, req.layout_seed))
+    except QueueFull as exc:
+        raise HTTPException(503, "Server is busy. Try again shortly.") from exc
+    return job.view()
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "Unknown job.")
+    return job.view()
+
+
+@app.get("/api/analyses/{analysis_id}")
+def analysis_graph(analysis_id: str):
+    return get_analysis(analysis_id).graph
+
+
+@app.get("/api/metrics", response_class=PlainTextResponse)
+def metrics():
+    return render_metrics(jobs.pending())
 
 
 @app.get("/api/github/branches")
@@ -303,16 +393,7 @@ def call_path(analysis_id: str, source_id: str, target_id: str):
 
 @app.get("/api/analyses")
 def analyses():
-    with _cache_lock:
-        return [
-            {
-                "analysis_id": a.id,
-                "repository_id": a.graph["repository_id"],
-                "repository_name": a.graph["repository_name"],
-                "created_at": a.graph["created_at"],
-            }
-            for a in reversed(list(_analyses.values()))
-        ]
+    return Store().recent()
 
 
 @app.get("/")

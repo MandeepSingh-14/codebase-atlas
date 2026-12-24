@@ -45,6 +45,18 @@ function clearSelection() {
   $('sourceHeading').textContent = ''; $('chatContext').textContent = 'Context: entire repository';
   if (cy) { cy.elements().unselect(); cy.elements().removeClass('evidence'); }
 }
+async function analyzeViaJob(path) {
+  const job = await request('/api/jobs', {path});
+  const deadline = Date.now() + 5 * 60 * 1000;
+  for (let wait = 400; Date.now() < deadline; wait = Math.min(wait * 1.5, 2000)) {
+    await new Promise(resolve => setTimeout(resolve, wait));
+    const state = await request('/api/jobs/' + job.job_id);
+    if (state.status === 'done') return request('/api/analyses/' + state.analysis_id);
+    if (state.status === 'failed') throw new Error(state.error || 'Analysis failed.');
+    $('status').textContent = state.status === 'queued' ? 'Queued…' : 'Analyzing repository…';
+  }
+  throw new Error('Analysis is taking too long. Try again later.');
+}
 async function analyze(event) {
   event.preventDefault();
   let path = $('pathInput').value.trim(); if (!path || analyzing) return;
@@ -53,7 +65,7 @@ async function analyze(event) {
   analyzing = true; updateControls(); document.body.classList.add('busy');
   $('status').textContent = isGithubUrl(path) ? 'Fetching from GitHub and analyzing…' : 'Analyzing repository…';
   try {
-    const next = await request('/api/analyze', {path});
+    const next = await analyzeViaJob(path);
     generation++; data = next; history = []; transcript=[]; asking = false;
     showWelcome(); $('symbolSearch').value = ''; $('searchResults').replaceChildren();
     focusSet=null; clearSelection(); $('lod').value = next.nodes.length>60?'module':'all'; renderGraph(); populateExplorer(); loadBaselines();

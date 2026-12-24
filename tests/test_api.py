@@ -63,3 +63,30 @@ def test_explain_unknown_node():
     client.post("/api/analyze", json={"path": SAMPLE})
     r = client.post("/api/explain", json={"node_id": "does.not.exist"})
     assert r.status_code == 404
+
+
+def test_job_lifecycle_and_persistence(tmp_path):
+    import time
+
+    import codemap.api as api
+
+    job = client.post("/api/jobs", json={"path": SAMPLE})
+    assert job.status_code == 202
+    for _ in range(50):
+        state = client.get(f"/api/jobs/{job.json()['job_id']}").json()
+        if state["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert state["status"] == "done", state
+    api._analyses.clear()  # simulate a restart: only SQLite remains
+    graph = client.get(f"/api/analyses/{state['analysis_id']}").json()
+    assert "core.Calculator" in {n["id"] for n in graph["nodes"]}
+
+    bad = client.post("/api/jobs", json={"path": str(tmp_path / "missing")}).json()
+    for _ in range(50):
+        failed = client.get(f"/api/jobs/{bad['job_id']}").json()
+        if failed["status"] == "failed":
+            break
+        time.sleep(0.1)
+    assert failed["status_code"] == 400
+    assert "codemap_analyses_failed_total" in client.get("/api/metrics").text

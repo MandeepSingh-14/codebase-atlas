@@ -11,7 +11,12 @@ services:
       # Set a password before exposing this beyond localhost.
       CODEMAP_PASSWORD: ${CODEMAP_PASSWORD:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      CODEMAP_DB: /data/atlas.db
     volumes:
+      - atlas-data:/data
       # Optional: mount local repositories to analyze them by path (/repos/<name>).
       - ${REPOS_DIR:-./tests/fixtures}:/repos:ro
     restart: unless-stopped
+
+volumes:
+  atlas-data:

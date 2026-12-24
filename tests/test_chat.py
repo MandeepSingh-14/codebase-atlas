@@ -212,7 +212,7 @@ def test_analysis_ids_and_source_snapshots_isolate_tabs(tmp_path):
     assert r.status_code == 404
 
 
-def test_cache_eviction_returns_actionable_error(tmp_path, monkeypatch):
+def test_evicted_analysis_reloads_from_store_and_unknown_is_404(tmp_path, monkeypatch):
     import codemap.api as api
 
     monkeypatch.setattr(api, "MAX_ANALYSES", 2)
@@ -223,8 +223,9 @@ def test_cache_eviction_returns_actionable_error(tmp_path, monkeypatch):
         client.post("/api/analyze", json={"path": str(tmp_path)}).json()["analysis_id"]
         for _ in range(3)
     ]
-    assert len(api._analyses) == 2
-    result = client.post("/api/chat", json={"analysis_id": ids[0], "question": "x"})
+    assert len(api._analyses) == 2  # memory is bounded, the store is not
+    assert client.get(f"/api/analyses/{ids[0]}").status_code == 200
+    result = client.post("/api/chat", json={"analysis_id": "nope", "question": "x"})
     assert result.status_code == 404 and "again" in result.json()["detail"]
 
 

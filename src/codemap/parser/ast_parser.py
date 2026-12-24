@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import time
 import tokenize
 from pathlib import Path
 
@@ -311,7 +312,15 @@ class _ModuleVisitor(ast.NodeVisitor):
         return None
 
 
-def parse_repo(root: str | Path) -> ParseResult:
+class AnalysisTimeout(Exception):
+    """Parsing ran past its deadline."""
+
+
+MAX_FILE_BYTES = 1_000_000
+
+
+def parse_repo(root: str | Path, deadline: float | None = None) -> ParseResult:
+    """Parse every Python file under root. `deadline` is a time.monotonic() value."""
     root = Path(root).resolve()
     result = ParseResult()
     visitors = []
@@ -326,6 +335,19 @@ def parse_repo(root: str | Path) -> ParseResult:
         return name
 
     for path in _iter_python_files(root):
+        if deadline is not None and time.monotonic() > deadline:
+            raise AnalysisTimeout
+        if path.stat().st_size > MAX_FILE_BYTES:
+            result.diagnostics.append(
+                {
+                    "kind": "file_error",
+                    "file": path.relative_to(root).as_posix(),
+                    "lineno": 1,
+                    "reason": "FileTooLarge",
+                }
+            )
+            result.files_failed += 1
+            continue
         try:
             with tokenize.open(path) as stream:
                 source = stream.read()

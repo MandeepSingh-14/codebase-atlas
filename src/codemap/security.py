@@ -21,7 +21,13 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 HEALTH_PATHS = {"/api/health"}
-LIMITED_PREFIXES = ("/api/analyze", "/api/chat", "/api/explain", "/api/github")
+LIMITED_PREFIXES = (
+    "/api/analyze",
+    "/api/jobs",
+    "/api/chat",
+    "/api/explain",
+    "/api/github",
+)
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
