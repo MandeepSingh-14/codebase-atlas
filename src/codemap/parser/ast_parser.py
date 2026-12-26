@@ -92,6 +92,12 @@ def _has_main_guard(module: ast.Module) -> bool:
     return False
 
 
+def _called_name(call: ast.Call) -> str | None:
+    """Last segment of the called expression, even when its receiver is unknown."""
+    func = call.func
+    return getattr(func, "attr", None) or getattr(func, "id", None)
+
+
 def _dotted(expr: ast.expr) -> str | None:
     if isinstance(expr, ast.Name):
         return expr.id
@@ -118,7 +124,7 @@ class _ModuleVisitor(ast.NodeVisitor):
             )
         ]
         self.edges: list[Edge] = []
-        self.calls: list[tuple[str, str | None, dict]] = []
+        self.calls: list[tuple[str, str | None, str | None, dict]] = []
         self.stack = [name]
         self.kinds = {name: "module"}
         self.parents: dict[str, str] = {}
@@ -261,13 +267,20 @@ class _ModuleVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node):
-        self.calls.append((self.stack[-1], _dotted(node.func), self.location(node)))
+        self.calls.append(
+            (
+                self.stack[-1],
+                _dotted(node.func),
+                _called_name(node),
+                self.location(node),
+            )
+        )
         self.generic_visit(node)
 
     def visit_Lambda(self, node):
         # Anonymous callable scope is not modeled: count its calls as unknown.
         self.calls.extend(
-            (self.stack[-1], None, self.location(x))
+            (self.stack[-1], None, _called_name(x), self.location(x))
             for x in ast.walk(node)
             if isinstance(x, ast.Call)
         )
@@ -275,7 +288,7 @@ class _ModuleVisitor(ast.NodeVisitor):
     def visit_ListComp(self, node):
         # Comprehensions have their own bindings; avoid resolving them as locals.
         self.calls.extend(
-            (self.stack[-1], None, self.location(x))
+            (self.stack[-1], None, _called_name(x), self.location(x))
             for x in ast.walk(node)
             if isinstance(x, ast.Call)
         )
@@ -409,7 +422,7 @@ def parse_repo(root: str | Path, deadline: float | None = None) -> ParseResult:
         result.edges.extend(
             e for e in visitor.edges if e.type != "imports" or e.target in module_ids
         )
-        for caller, name, location in visitor.calls:
+        for caller, name, called, location in visitor.calls:
             target = visitor.resolve(caller, name)
             if target not in callable_ids:
                 target = inherited(target) or target
@@ -417,6 +430,10 @@ def parse_repo(root: str | Path, deadline: float | None = None) -> ParseResult:
                 result.edges.append(Edge(caller, target, "calls", [location]))
             else:
                 result.unresolved_calls += 1
+                if called:
+                    result.unresolved_names[called] = (
+                        result.unresolved_names.get(called, 0) + 1
+                    )
                 if len(result.diagnostics) < 1000:
                     result.diagnostics.append(
                         {

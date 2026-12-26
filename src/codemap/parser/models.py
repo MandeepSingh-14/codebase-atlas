@@ -49,6 +49,8 @@ class ParseResult:
     # cannot resolve every call statically, and pretending otherwise would
     # be dishonest.
     unresolved_calls: int = 0
+    # Short name -> count, so "no callers found" can be qualified per symbol.
+    unresolved_names: dict[str, int] = field(default_factory=dict)
     files_parsed: int = 0
     files_failed: int = 0
     diagnostics: list[dict] = field(default_factory=list)

@@ -178,6 +178,7 @@ def _run_analysis(path: str, layout_seed: int) -> dict:
     if github_meta:
         payload["source"] = {"type": "github", **github_meta}
     payload["created_at"] = datetime.now(UTC).isoformat()
+    payload["unresolved_names"] = parsed.unresolved_names
     payload["diagnostics"] = parsed.diagnostics[:1000]
     payload["overview"] = explore.overview(payload)
     analysis = Analysis(analysis_id, payload, parsed.sources)

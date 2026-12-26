@@ -21,7 +21,7 @@ from threading import Lock
 from codemap.knowledge import Analysis
 
 # Bump when parser or graph output changes, so stored commits are re-analyzed.
-ANALYZER_VERSION = 1
+ANALYZER_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS analyses (
