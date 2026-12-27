@@ -245,6 +245,12 @@ class _ModuleVisitor(ast.NodeVisitor):
         self.definition(node, "class")
 
     def visit_FunctionDef(self, node):
+        # Overload stubs are type hints for the implementation that follows, not
+        # competing definitions; keeping them would make its name ambiguous.
+        if any(
+            (_dotted(d) or "").split(".")[-1] == "overload" for d in node.decorator_list
+        ):
+            return
         self.definition(
             node, "method" if self.kinds[self.stack[-1]] == "class" else "function"
         )

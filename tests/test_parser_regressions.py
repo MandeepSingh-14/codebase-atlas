@@ -155,6 +155,7 @@ def test_self_and_inherited_method_calls(tmp_path):
         "    def helper(self):\n        return 1\n"
         "class Child(Base):\n"
         "    def a(self):\n        return self.b() + self.helper()\n"
+        "    @typing.overload\n    def b(self) -> int: ...\n"
         "    def b(self):\n        return 2\n"
         "    @staticmethod\n"
         "    def s(self):\n        return self.nope()\n"
